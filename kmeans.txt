@@ -1,0 +1,164 @@
+1.0,1.0
+1.5,2.0
+3.0,4.0
+5.0,7.0
+3.5,5.0
+4.5,5.0
+3.5,4.5
+
+
+
+hadoop fs -mkdir -p /input/kmeans
+hadoop fs -put points.txt /input/kmeans/
+
+
+
+import java.io.IOException;
+import java.util.*;
+import org.apache.hadoop.conf.Configuration;
+import org.apache.hadoop.fs.Path;
+import org.apache.hadoop.io.*;
+import org.apache.hadoop.mapreduce.*;
+import org.apache.hadoop.mapreduce.lib.input.FileInputFormat;
+import org.apache.hadoop.mapreduce.lib.output.FileOutputFormat;
+
+public class KMeans {
+
+    // --------------------------
+    // Mapper: Assign point → nearest centroid
+    // --------------------------
+    public static class KMeansMapper extends Mapper<LongWritable, Text, IntWritable, Text> {
+
+        private static List<double[]> centroids = new ArrayList<>();
+
+        @Override
+        protected void setup(Context context) throws IOException, InterruptedException {
+
+            // For simplicity, hardcode centroids
+            // (normally read from distributed cache / config)
+
+            centroids.add(new double[]{1.0, 1.0});
+            centroids.add(new double[]{5.0, 7.0});
+        }
+
+        @Override
+        public void map(LongWritable key, Text value, Context context)
+                throws IOException, InterruptedException {
+
+            String[] parts = value.toString().split(",");
+
+            double x = Double.parseDouble(parts[0]);
+            double y = Double.parseDouble(parts[1]);
+
+            // Find nearest centroid
+            int nearest = 0;
+            double minDist = Double.MAX_VALUE;
+
+            for (int i = 0; i < centroids.size(); i++) {
+
+                double dist =
+                        Math.pow(x - centroids.get(i)[0], 2)
+                                + Math.pow(y - centroids.get(i)[1], 2);
+
+                if (dist < minDist) {
+                    minDist = dist;
+                    nearest = i;
+                }
+            }
+
+            context.write(new IntWritable(nearest), value);
+        }
+    }
+
+    // --------------------------
+    // Reducer: Compute new centroids
+    // --------------------------
+
+    public static class KMeansReducer
+            extends Reducer<IntWritable, Text, IntWritable, Text> {
+
+        @Override
+        public void reduce(IntWritable key,
+                           Iterable<Text> values,
+                           Context context)
+                throws IOException, InterruptedException {
+
+            double sumX = 0, sumY = 0;
+            int count = 0;
+
+            for (Text val : values) {
+
+                String[] parts = val.toString().split(",");
+
+                sumX += Double.parseDouble(parts[0]);
+                sumY += Double.parseDouble(parts[1]);
+                count++;
+            }
+
+            double newX = sumX / count;
+            double newY = sumY / count;
+
+            context.write(key, new Text(newX + "," + newY));
+        }
+    }
+
+    // --------------------------
+    // Driver
+    // --------------------------
+
+    public static void main(String[] args) throws Exception {
+
+        Configuration conf = new Configuration();
+
+        Job job = new Job(conf, "KMeans");
+
+        job.setJarByClass(KMeans.class);
+
+        job.setMapperClass(KMeansMapper.class);
+        job.setReducerClass(KMeansReducer.class);
+
+        job.setOutputKeyClass(IntWritable.class);
+        job.setOutputValueClass(Text.class);
+
+        FileInputFormat.addInputPath(job, new Path(args[0]));
+        FileOutputFormat.setOutputPath(job, new Path(args[1]));
+
+        System.exit(job.waitForCompletion(true) ? 0 : 1);
+    }
+}
+
+
+
+
+# Make a classes folder
+mkdir -p classes
+
+# Compile (Java 7 compatibility)
+
+javac -source 1.7 -target 1.7 \
+-cp $HADOOP_HOME/hadoop-core-1.0.4.jar:$HADOOP_HOME/lib/*:. \
+-d classes KMeans.java
+
+# Package into JAR
+
+jar -cvf KMeans.jar -C classes/ .
+
+
+# Remove old output if exists
+
+hadoop fs -rm -r /output/kmeans
+
+# Run job
+
+hadoop jar KMeans.jar KMeans /input/kmeans /output/kmeans
+
+
+
+
+# Remove old output if exists
+
+hadoop fs -rm -r /output/kmeans
+
+# Run job
+
+hadoop jar KMeans.jar KMeans /input/kmeans /output/kmeans
